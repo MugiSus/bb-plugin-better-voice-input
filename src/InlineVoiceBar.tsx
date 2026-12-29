@@ -35,7 +35,7 @@ export function InlineVoiceBar({
   submitLabel,
   state,
   delivery,
-  stream,
+  levels,
   microphoneWarning,
   submitIcon,
   onConfirm,
@@ -93,7 +93,7 @@ export function InlineVoiceBar({
         <div
           className={cn("h-7 w-full", isTranscribing && "animate-shine-icon")}
         >
-          <WaveformVisualizer stream={stream} active={!isTranscribing} />
+          <WaveformVisualizer levels={levels} active={!isTranscribing} />
         </div>
         <span className="sr-only" aria-live="polite">
           {isTranscribing ? "Transcribing" : "Recording"}

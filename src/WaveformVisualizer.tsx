@@ -1,9 +1,10 @@
 import { useEffect, useRef } from "react";
+import type { ExperimentalVoiceLevels } from "@get-bb/plugin-sdk/app";
 import { observeSharedResize } from "@/lib/shared-resize-observer";
 import { cn } from "@/lib/utils";
 
 interface WaveformVisualizerProps {
-  stream: MediaStream | null;
+  levels: ExperimentalVoiceLevels | null;
   active: boolean;
   className?: string;
 }
@@ -22,7 +23,7 @@ const IDLE_AMPLITUDE = 0.06;
 function startWaveform(
   canvas: HTMLCanvasElement,
   waveform: { samples: number[]; phase: number; offsetPx: number },
-  stream: MediaStream | null,
+  levels: ExperimentalVoiceLevels | null,
   active: boolean,
 ): (() => void) | undefined {
   const ctx = canvas.getContext("2d");
@@ -117,11 +118,7 @@ function startWaveform(
 
   measure();
 
-  const audioTrack = stream?.getAudioTracks()[0] ?? null;
-  const canAnimate =
-    active && audioTrack !== null && typeof window.AudioContext !== "undefined";
-
-  if (!canAnimate || audioTrack === null) {
+  if (!active || levels === null) {
     if (bars.length === 0) {
       bars.push(...Array<number>(sampleCount).fill(IDLE_AMPLITUDE));
     }
@@ -130,30 +127,15 @@ function startWaveform(
     return () => unobserve?.();
   }
 
-  const audioCtx = new AudioContext();
-  void audioCtx.resume();
-  const analysisTrack = audioTrack.clone();
-  const source = audioCtx.createMediaStreamSource(
-    new MediaStream([analysisTrack]),
-  );
-  const analyser = audioCtx.createAnalyser();
-  analyser.fftSize = 1024;
-  source.connect(analyser);
-
-  const timeData = new Float32Array(analyser.fftSize);
   let lastSample: number | undefined;
   let rafId = 0;
 
   const tick = (now: number) => {
     rafId = requestAnimationFrame(tick);
-    if (audioCtx.state === "suspended") void audioCtx.resume();
     const position = (now * LEVEL_RATE_HZ) / 1000;
     const sample = Math.floor(position);
     if (sample !== lastSample) {
-      analyser.getFloatTimeDomainData(timeData);
-      let sumSquares = 0;
-      for (const value of timeData) sumSquares += value * value;
-      const rms = Math.sqrt(sumSquares / timeData.length);
+      const rms = levels.read() ?? 0;
       const boosted = Math.max(0, rms - NOISE_FLOOR) * AMPLITUDE_GAIN;
       const amp = Math.min(1, boosted ** AMPLITUDE_GAMMA);
       const elapsed = lastSample === undefined ? 1 : sample - lastSample;
@@ -181,15 +163,11 @@ function startWaveform(
   return () => {
     cancelAnimationFrame(rafId);
     unobserve?.();
-    source.disconnect();
-    analyser.disconnect();
-    analysisTrack.stop();
-    void audioCtx.close();
   };
 }
 
 export function WaveformVisualizer({
-  stream,
+  levels,
   active,
   className,
 }: WaveformVisualizerProps) {
@@ -203,8 +181,8 @@ export function WaveformVisualizer({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    return startWaveform(canvas, waveform.current, stream, active);
-  }, [stream, active]);
+    return startWaveform(canvas, waveform.current, levels, active);
+  }, [levels, active]);
 
   return (
     <canvas

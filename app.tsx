@@ -13,9 +13,9 @@ function Composer() {
 export default definePluginApp((app) => {
   app.slots.experimental_composer({
     id: "composer",
-    title: "Voice Input [Beta]",
+    title: "Better Voice Input",
     description:
-      "Change models while recording with a compact live waveform.",
+      "Keep the model picker and file attachments usable while recording with a compact live waveform.",
     component: Composer,
   });
 });
