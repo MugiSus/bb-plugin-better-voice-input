@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-inline-voice",
-  "version": "0.1.5",
+  "version": "0.1.7",
   "private": true,
   "type": "module",
   "description": "Keep the model picker on the left and compact voice controls on the right during dictation.",

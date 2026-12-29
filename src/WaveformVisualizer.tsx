@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useRef } from "react";
 import { observeSharedResize } from "@/lib/shared-resize-observer";
 import { cn } from "@/lib/utils";
 
@@ -11,8 +11,9 @@ interface WaveformVisualizerProps {
 const BAR_WIDTH = 3;
 const BAR_GAP = 2;
 const BAR_PITCH = BAR_WIDTH + BAR_GAP;
-const SAMPLE_INTERVAL_MS = 1000 / 60;
-const SAMPLES_PER_BAR = 2;
+const LEVEL_RATE_HZ = 60;
+const WAVE_SPEED_PX_PER_SECOND = 128;
+const SAMPLES_PER_PX = LEVEL_RATE_HZ / WAVE_SPEED_PX_PER_SECOND;
 const NOISE_FLOOR = 0.006;
 const AMPLITUDE_GAIN = 8;
 const AMPLITUDE_GAMMA = 0.6;
@@ -20,7 +21,7 @@ const IDLE_AMPLITUDE = 0.06;
 
 function startWaveform(
   canvas: HTMLCanvasElement,
-  barsRef: RefObject<number[]>,
+  waveform: { samples: number[]; phase: number; offsetPx: number },
   stream: MediaStream | null,
   active: boolean,
 ): (() => void) | undefined {
@@ -33,9 +34,8 @@ function startWaveform(
   let sampleCount = 1;
   let midY = 0;
   let maxHalf = 0;
-  let barCount = 1;
-  let fadeBars = 1;
-  let phase = 0;
+  let fadeWidth = 1;
+  const bars = waveform.samples;
 
   const measure = () => {
     const dpr = window.devicePixelRatio || 1;
@@ -60,25 +60,34 @@ function startWaveform(
     ctx.lineWidth = BAR_WIDTH;
     midY = cssHeight / 2;
     maxHalf = Math.max(0, (cssHeight * 0.95 - BAR_WIDTH) / 2);
-    barCount = Math.max(1, Math.floor((cssWidth + BAR_GAP) / BAR_PITCH));
-    fadeBars = Math.min(barCount, Math.max(2.5, barCount * 0.15));
-    sampleCount = barCount * SAMPLES_PER_BAR;
-    if (barsRef.current.length > sampleCount) {
-      barsRef.current = barsRef.current.slice(-sampleCount);
-    }
+    fadeWidth = Math.min(cssWidth, Math.max(2.5 * BAR_PITCH, cssWidth * 0.15));
+    sampleCount = Math.ceil((cssWidth + BAR_WIDTH) * SAMPLES_PER_PX) + 3;
+    if (bars.length > sampleCount) bars.splice(0, bars.length - sampleCount);
   };
 
   const draw = () => {
     if (cssWidth < BAR_WIDTH || !cssHeight) return;
     ctx.clearRect(0, 0, cssWidth, cssHeight);
-    const bars = barsRef.current;
-    for (let i = 0; i * SAMPLES_PER_BAR < bars.length; i++) {
-      const index = bars.length - 1 - i * SAMPLES_PER_BAR;
-      const amp = bars[index];
-      const previous = bars[index - 1] ?? amp;
-      const cx = cssWidth - BAR_WIDTH / 2 - i * BAR_PITCH;
-      const half = (previous + (amp - previous) * phase) * maxHalf;
-      const t = Math.min(1, (barCount - i) / fadeBars);
+    const rightmost = bars.length - 1 + waveform.phase;
+    // Each bar enters from outside the right edge and keeps its sampled height.
+    for (
+      let distance = waveform.offsetPx;
+      distance < cssWidth + BAR_WIDTH;
+      distance += BAR_PITCH
+    ) {
+      const cx = cssWidth + BAR_WIDTH / 2 - distance;
+      const position = rightmost - distance * SAMPLES_PER_PX;
+      const index = Math.floor(position);
+      const phase = position - index;
+      const oldest = 0.5 * (1 - phase) ** 2;
+      const middle = 0.5 + phase - phase * phase;
+      const newest = 0.5 * phase * phase;
+      const amp =
+        oldest * (bars[index - 2] ?? 0) +
+        middle * (bars[index - 1] ?? 0) +
+        newest * (bars[index] ?? 0);
+      const half = amp * maxHalf;
+      const t = Math.min(1, (cx + BAR_WIDTH / 2) / fadeWidth);
       ctx.globalAlpha = t * t * (3 - 2 * t) * Math.min(1, 0.5 + half);
       ctx.beginPath();
       if (half === 0) {
@@ -113,11 +122,8 @@ function startWaveform(
     active && audioTrack !== null && typeof window.AudioContext !== "undefined";
 
   if (!canAnimate || audioTrack === null) {
-    if (barsRef.current.length === 0) {
-      barsRef.current = Array.from(
-        { length: sampleCount },
-        () => IDLE_AMPLITUDE,
-      );
+    if (bars.length === 0) {
+      bars.push(...Array<number>(sampleCount).fill(IDLE_AMPLITUDE));
     }
     draw();
     const unobserve = observeResize(redrawOnResize);
@@ -141,7 +147,7 @@ function startWaveform(
   const tick = (now: number) => {
     rafId = requestAnimationFrame(tick);
     if (audioCtx.state === "suspended") void audioCtx.resume();
-    const position = now / SAMPLE_INTERVAL_MS;
+    const position = (now * LEVEL_RATE_HZ) / 1000;
     const sample = Math.floor(position);
     if (sample !== lastSample) {
       analyser.getFloatTimeDomainData(timeData);
@@ -150,7 +156,6 @@ function startWaveform(
       const rms = Math.sqrt(sumSquares / timeData.length);
       const boosted = Math.max(0, rms - NOISE_FLOOR) * AMPLITUDE_GAIN;
       const amp = Math.min(1, boosted ** AMPLITUDE_GAMMA);
-      const bars = barsRef.current;
       const elapsed = lastSample === undefined ? 1 : sample - lastSample;
       if (elapsed >= sampleCount) {
         bars.length = 0;
@@ -165,7 +170,8 @@ function startWaveform(
         bars.splice(0, bars.length - sampleCount);
       lastSample = sample;
     }
-    phase = position - sample;
+    waveform.phase = position - sample;
+    waveform.offsetPx = ((now * WAVE_SPEED_PX_PER_SECOND) / 1000) % BAR_PITCH;
     draw();
   };
 
@@ -188,12 +194,16 @@ export function WaveformVisualizer({
   className,
 }: WaveformVisualizerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const barsRef = useRef<number[]>([]);
+  const waveform = useRef({
+    samples: [] as number[],
+    phase: 0,
+    offsetPx: BAR_WIDTH,
+  });
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    return startWaveform(canvas, barsRef, stream, active);
+    return startWaveform(canvas, waveform.current, stream, active);
   }, [stream, active]);
 
   return (
